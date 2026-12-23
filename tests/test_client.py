@@ -1,3 +1,4 @@
+
 import pytest
 
 from gemini_governance import GovernedGeminiClient, PolicyViolation
@@ -23,6 +24,9 @@ def records():
 def make(policy, records, reply="ok"):
     model = FakeModel(reply)
     return GovernedGeminiClient(policy, generate_fn=model, audit_sink=records.append), model
+
+
+# Existing governance tests
 
 
 def test_medium_tier_redacts_prompt_pii(policy, records):
@@ -91,3 +95,96 @@ def test_backend_error_is_audited(policy, records):
     with pytest.raises(RuntimeError):
         client.generate("internal-doc-drafting", "hello")
     assert records[-1]["decision"] == "error"
+
+
+# Runtime security regression tests
+
+
+@pytest.mark.parametrize("prompt", ["", "   ", "\n\t"])
+def test_empty_or_whitespace_prompt_blocked(policy, records, prompt):
+    client, model = make(policy, records)
+
+    with pytest.raises(PolicyViolation, match="prompt must not be empty"):
+        client.generate("internal-doc-drafting", prompt)
+
+    assert model.calls == []
+    assert records[-1]["decision"] == "blocked"
+
+
+@pytest.mark.parametrize("prompt", [None, 123, [], {}])
+def test_invalid_prompt_type_blocked(policy, records, prompt):
+    client, model = make(policy, records)
+
+    with pytest.raises(PolicyViolation, match="prompt must be a string"):
+        client.generate("internal-doc-drafting", prompt)
+
+    assert model.calls == []
+    assert records[-1]["decision"] == "blocked"
+
+
+@pytest.mark.parametrize("use_case_id", ["", "   "])
+def test_empty_use_case_identifier_blocked(policy, records, use_case_id):
+    client, model = make(policy, records)
+
+    with pytest.raises(PolicyViolation, match="use case identifier must not be empty"):
+        client.generate(use_case_id, "hello")
+
+    assert model.calls == []
+    assert records[-1]["decision"] == "blocked"
+
+
+@pytest.mark.parametrize("use_case_id", [None, 123])
+def test_invalid_use_case_type_blocked(policy, records, use_case_id):
+    client, model = make(policy, records)
+
+    with pytest.raises(PolicyViolation, match="use case identifier must be a string"):
+        client.generate(use_case_id, "hello")
+
+    assert model.calls == []
+    assert records[-1]["decision"] == "blocked"
+
+
+@pytest.mark.parametrize("model_name", ["", "   "])
+def test_empty_model_identifier_blocked(policy, records, model_name):
+    client, model = make(policy, records)
+
+    with pytest.raises(PolicyViolation, match="model identifier must not be empty"):
+        client.generate("internal-doc-drafting", "hello", model=model_name)
+
+    assert model.calls == []
+    assert records[-1]["decision"] == "blocked"
+
+
+@pytest.mark.parametrize("model_name", [123, [], {}])
+def test_invalid_model_type_blocked(policy, records, model_name):
+    client, model = make(policy, records)
+
+    with pytest.raises(PolicyViolation, match="model identifier must be a string"):
+        client.generate("internal-doc-drafting", "hello", model=model_name)
+
+    assert model.calls == []
+    assert records[-1]["decision"] == "blocked"
+
+
+@pytest.mark.parametrize("reply", [None, 123, [], {}])
+def test_invalid_backend_response_audited(policy, records, reply):
+    client, model = make(policy, records, reply=reply)
+
+    with pytest.raises(RuntimeError, match="invalid response type"):
+        client.generate("internal-doc-drafting", "hello")
+
+    assert len(model.calls) == 1
+    assert records[-1]["decision"] == "error"
+    assert records[-1]["error_type"] == "RuntimeError"
+
+
+def test_valid_request_with_default_model(policy, records):
+    client, model = make(policy, records)
+
+    response = client.generate("internal-doc-drafting", "Write a summary")
+
+    assert response.text == "ok"
+    assert len(model.calls) == 1
+    assert response.model == model.calls[0]["model"]
+    assert records[-1]["decision"] == "allowed"
+
